@@ -3608,9 +3608,12 @@ def rank_lucene(py_match_info, *raw_weights):
             weight = weights[icol]
             if weight == 0:
                 continue
-            doc_length = match_info[L_O + icol]
             x = X_O + (3 * (icol + iphrase * ncol))
             term_frequency = match_info[x]  # f(qi)
+            if term_frequency == 0:
+                continue  # No hits, and the column may be empty.
+
+            doc_length = match_info[L_O + icol]
             docs_with_term = match_info[x + 2] or 1. # n(qi)
             idf = log(total_docs / (docs_with_term + 1.))
             tf = sqrt(term_frequency)
