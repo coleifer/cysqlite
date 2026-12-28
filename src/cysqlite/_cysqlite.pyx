@@ -941,9 +941,15 @@ cdef class Connection(_callable_context_manager):
         if autoconnect:
             self.connect()
 
-    def __dealloc__(self):
+    def __del__(self):
+        # Runs before the collector clears anything in the cycle, so finalizing
+        # a statement cannot call a hook that was already freed.
         if self.db:
             self._clear_hooks()
+            self.finalize_statements()
+
+    def __dealloc__(self):
+        if self.db:
             sqlite3_close_v2(self.db)
 
     cdef _clear_hooks(self):
