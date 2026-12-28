@@ -21,7 +21,8 @@ cysqlite supports standalone builds or dynamic-linking with the system SQLite.
 * Row objects with dict-like access
 * Schema introspection utilities
 * Asyncio support
-* Easy to create fully self-contained builds
+* Self-contained wheels, including SQLCipher and sqlite3mc variants.
+* Easy to create fully self-contained custom builds
 
 ### Performance
 
