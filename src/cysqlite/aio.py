@@ -168,7 +168,9 @@ class AsyncConnection(object):
 
     def _rollback_open(self):
         # Runs on the worker, after anything still in progress. Not awaited,
-        # which could mean waiting for a lock after a timeout.
+        # which could mean waiting for a lock after a timeout. The check is
+        # made there as well, since self.in_transaction does not show a
+        # cancelled BEGIN that is still running.
         def rollback():
             if self.conn.in_transaction:
                 self.conn.rollback()
@@ -360,8 +362,7 @@ class _AsyncReader(_ConnectionContext):
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self.conn is not None:
             try:
-                if exc_type or self.conn.in_transaction:
-                    self.conn._rollback_open()
+                self.conn._rollback_open()
             finally:
                 if self.pool._closed:
                     await self.conn.close()
@@ -377,8 +378,7 @@ class _AsyncWriter(_ConnectionContext):
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         try:
-            if exc_type or self.conn.in_transaction:
-                self.conn._rollback_open()
+            self.conn._rollback_open()
         finally:
             self.conn = None
             self.pool._writer_lock.release()

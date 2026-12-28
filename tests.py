@@ -6056,6 +6056,24 @@ class TestAIOPool(unittest.IsolatedAsyncioTestCase):
 
         await begin()
 
+    async def test_cancel_begin_handled(self):
+        # The BEGIN gets the lock after its timeout was handled in the block.
+        # It is rolled back when the connection is returned.
+        other = connect(self.filename)
+        other.execute('create table g(k)')
+        other.begin('immediate')
+        async with self.pool.writer() as conn:
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(conn.begin('immediate'), 0.05)
+        other.commit()
+
+        async with self.pool.writer() as conn:
+            async with conn.atomic():
+                await conn.execute('insert into g(k) values (?)', ('k1',))
+        self.assertEqual(other.execute('select k from g').fetchall(),
+                         [('k1',)])
+        other.close()
+
     async def test_drop_cursor_while_busy(self):
         other = connect(self.filename)
         async with aconnect(self.filename, timeout=0.5) as db:
