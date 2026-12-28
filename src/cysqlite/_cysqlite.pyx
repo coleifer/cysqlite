@@ -888,7 +888,7 @@ cdef class Connection(_callable_context_manager):
         public bint uri
         public int cached_statements
         public int flags
-        public float timeout
+        public double timeout
         public str database
         public str vfs
         public object row_factory
@@ -1306,7 +1306,8 @@ cdef class Connection(_callable_context_manager):
     def get_indexes(self, table, database=None):
         schema = _quote_ident(database or 'main')
         query = (f'SELECT name, sql FROM {schema}.sqlite_master '
-                 'WHERE tbl_name = ? AND type = ? ORDER BY name')
+                 'WHERE tbl_name = ? COLLATE NOCASE AND type = ? '
+                 'ORDER BY name')
         stmt = self.execute(query, (table, 'index'), row_factory=None)
         index_to_sql = dict(stmt)
 
@@ -1334,9 +1335,11 @@ cdef class Connection(_callable_context_manager):
             for name in sorted(index_to_sql)]
 
     def get_columns(self, table, database=None):
-        stmt = self._table_pragma('table_info', table, database)
+        # Unlike table_info, includes generated columns. Skip those hidden by a
+        # virtual table (1).
+        stmt = self._table_pragma('table_xinfo', table, database)
         return [Column(r[1], r[2], not r[3], bool(r[5]), table, r[4])
-                for r in stmt]
+                for r in stmt if r[6] != 1]
 
     def get_primary_keys(self, table, database=None):
         stmt = self._table_pragma('table_info', table, database)

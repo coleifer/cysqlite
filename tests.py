@@ -415,6 +415,9 @@ class TestConnection(BaseTestCase):
         dbs = self.db.database_list()
         self.assertEqual(dbs[0][0], 'app')
 
+    def test_timeout_precision(self):
+        self.assertEqual(Connection(':memory:', timeout=5.1).timeout, 5.1)
+
     def test_file_control(self):
         result = self.db.file_control(SQLITE_FCNTL_DATA_VERSION, 0)
         self.assertTrue(result >= 0)
@@ -2990,6 +2993,21 @@ class TestDatabaseSettings(BaseTestCase):
         super(TestDatabaseSettings, self).tearDown()
         for filename in glob.glob('/tmp/cysqlite.db*'):
             os.unlink(filename)
+
+    def test_introspect_generated_columns(self):
+        self.db.execute('create table Gen (a, b as (a + 1), '
+                        'c as (a + 2) stored)')
+        self.db.execute('create index gen_c on Gen (c)')
+        for table in ('Gen', 'gen'):
+            self.assertEqual([c.name for c in self.db.get_columns(table)],
+                             ['a', 'b', 'c'])
+            self.assertEqual([i.name for i in self.db.get_indexes(table)],
+                             ['gen_c'])
+
+        # Hidden columns of virtual tables are left out.
+        self.db.execute('create virtual table search using fts5 (body)')
+        self.assertEqual([c.name for c in self.db.get_columns('search')],
+                         ['body'])
 
     def test_pragma(self):
         result = self.db.pragma('journal_mode')

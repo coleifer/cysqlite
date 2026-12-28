@@ -867,23 +867,25 @@ Connection
    .. method:: interrupt()
 
       Cause any pending database operation to abort and return at its earliest
-      opportunity.
+      opportunity. Call it from another thread.
 
       Example:
 
       .. code-block:: python
 
-         import signal
-
-         def on_ctrl_c(signum, frame):
-             db.interrupt()
-
-         signal.signal(signal.SIGINT, on_ctrl_c)
-
+         # Give up after 5 seconds.
+         timer = threading.Timer(5, db.interrupt)
+         timer.start()
          try:
              db.execute('select * from big_a, big_b, big_c').fetchall()
          except OperationalError:
              print('Query was interrupted.')
+         finally:
+             timer.cancel()
+
+      To make long queries respond to Ctrl-C, register a
+      :meth:`~Connection.progress` callback, e.g.
+      ``db.progress(lambda: 0, 10000)``.
 
    .. method:: status(flag)
 
