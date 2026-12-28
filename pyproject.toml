@@ -40,9 +40,12 @@ version = { attr = "cysqlite.__version__" }
 build = "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
 skip = "pp* *-musllinux_i686"
 
-# tests.py uses unix paths (/tmp), so wheels are only tested on unix.
+# tests.py uses unix paths (/tmp), so windows runs the encryption tests only.
 [tool.cibuildwheel.linux]
 test-command = "python {project}/tests.py"
 
 [tool.cibuildwheel.macos]
 test-command = "python {project}/tests.py"
+
+[tool.cibuildwheel.windows]
+test-command = "python {project}/tests.py TestEncryption"

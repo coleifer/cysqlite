@@ -1,5 +1,7 @@
 name: Build wheels
 on:
+  # A manual run builds every wheel and publishes nothing.
+  workflow_dispatch:
   push:
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
@@ -29,11 +31,45 @@ jobs:
           name: sdist
           path: dist/cysqlite*.tar.gz
 
-  wheels:
-    runs-on: ${{ matrix.os }}
+  # Each amalgamation is fetched once, so every platform compiles the same
+  # source.
+  sources:
+    runs-on: ubuntu-latest
     strategy:
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        flavor: [sqlite, sqlcipher, sqlite3mc]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Download ${{ matrix.flavor }} sources
+        run: |
+          ./scripts/fetch_${{ matrix.flavor }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sources-${{ matrix.flavor }}
+          path: |
+            sqlite3.c
+            sqlite3.h
+
+  wheels:
+    needs: sources
+    name: ${{ matrix.flavor }} ${{ matrix.target.os }} ${{ matrix.target.archs }}
+    runs-on: ${{ matrix.target.os }}
+    strategy:
+      matrix:
+        flavor: [sqlite, sqlcipher, sqlite3mc]
+        target:
+          - { os: ubuntu-latest, archs: x86_64, conan: x86_64 }
+          - { os: ubuntu-24.04-arm, archs: aarch64, conan: armv8 }
+          - { os: macos-latest, archs: arm64, conan: armv8 }
+          - { os: windows-latest, archs: AMD64, conan: x86_64 }
+          - { os: windows-latest, archs: x86, conan: x86 }
 
     steps:
       - uses: actions/checkout@v7
@@ -47,24 +83,45 @@ jobs:
           python -m pip install -U pip
           pip install cibuildwheel
 
-      - name: Download sqlite sources
+      - uses: actions/download-artifact@v8
+        with:
+          name: sources-${{ matrix.flavor }}
+
+      # The encrypted flavors are published as cysqlite-sqlcipher and
+      # cysqlite-sqlite3mc. All three install the same cysqlite module.
+      - name: Set distribution name
+        if: matrix.flavor != 'sqlite'
+        shell: bash
         run: |
-          python scripts/fetch_sqlite
+          sed -i.bak 's/^name = "cysqlite"/name = "cysqlite-${{ matrix.flavor }}"/' pyproject.toml
+          grep '^name = "cysqlite-${{ matrix.flavor }}"' pyproject.toml
+
+      # setup.py links sqlcipher against a static OpenSSL, which it gets from
+      # conan. Conan builds OpenSSL when it has no binary, which needs perl.
+      - name: Configure OpenSSL
+        if: matrix.flavor == 'sqlcipher'
+        shell: bash
+        run: |
+          echo 'CIBW_ENVIRONMENT=CYSQLITE_CONAN_ARCH=${{ matrix.target.conan }}' >> "$GITHUB_ENV"
+          echo 'CIBW_BEFORE_ALL_LINUX=yum -y install perl-core || apk add perl' >> "$GITHUB_ENV"
+          echo 'CIBW_BEFORE_BUILD=pip install conan' >> "$GITHUB_ENV"
 
       - name: Build wheels
         run: |
           python -m cibuildwheel --output-dir wheelhouse
         env:
+          CIBW_ARCHS: ${{ matrix.target.archs }}
           CIBW_BUILD_VERBOSITY: 1
           CIBW_CONTAINER_ENGINE: "docker; create_args: --security-opt seccomp=unconfined"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: wheels-${{ matrix.os }}
+          name: wheels-${{ matrix.flavor }}-${{ matrix.target.os }}-${{ matrix.target.archs }}
           path: wheelhouse/*.whl
 
   publish:
     needs: [sdist, wheels]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8

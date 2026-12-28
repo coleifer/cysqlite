@@ -72,6 +72,11 @@ Module
 
    .. seealso:: :ref:`sqlite-status-flags`
 
+.. data:: build
+
+   Library cysqlite was built with: ``'sqlite3'``, ``'sqlcipher'`` or
+   ``'sqlite3mc'``.
+
 .. data:: sqlite_version
 
    Version number of the runtime SQLite library as a string.

@@ -4,13 +4,16 @@ import datetime
 import decimal
 import gc
 import glob
+import importlib.metadata
 import io
 import json
 import mmap
 import os
 import re
+import shutil
 import struct
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -127,6 +130,7 @@ class TestModule(BaseTestCase):
         self.assertTrue(isinstance(cysqlite.version_info, tuple))
         self.assertTrue(isinstance(cysqlite.sqlite_version, str))
         self.assertTrue(isinstance(cysqlite.sqlite_version_info, tuple))
+        self.assertIn(cysqlite.build, ('sqlite3', 'sqlcipher', 'sqlite3mc'))
         self.assertEqual(cysqlite.SQLITE_OK, 0)
         self.assertEqual(cysqlite.SQLITE_ERROR, 1)
 
@@ -5238,6 +5242,51 @@ class TestMedianUDF(BaseTestCase):
             'select median(k) over (order by id rows between 1 preceding '
             'and current row) from g')
         self.assertEqual(list(curs), [(1,), (1,), (3,), (3.5,)])
+
+
+class TestEncryption(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.filename = os.path.join(self.tmpdir, 'cysqlite.db')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir)
+
+    def test_build(self):
+        with Connection(':memory:') as db:
+            if db.execute_one('pragma cipher_version'):
+                library = 'sqlcipher'
+            elif db.execute_one('pragma cipher'):
+                library = 'sqlite3mc'
+            else:
+                library = 'sqlite3'
+        self.assertEqual(build, library)
+
+        # A wheel named for an encryption library must contain it.
+        for name in ('sqlcipher', 'sqlite3mc'):
+            try:
+                importlib.metadata.version('cysqlite-%s' % name)
+            except importlib.metadata.PackageNotFoundError:
+                continue
+            self.assertEqual(build, name)
+
+    @unittest.skipIf(build == 'sqlite3', 'requires sqlcipher or sqlite3mc')
+    def test_key(self):
+        with Connection(self.filename) as db:
+            db.execute("pragma key='secret'")
+            db.execute('create table k (data)')
+            db.execute('insert into k (data) values (?)', ('test',))
+
+        with open(self.filename, 'rb') as fh:
+            self.assertNotEqual(fh.read(15), b'SQLite format 3')
+
+        with Connection(self.filename) as db:
+            self.assertRaises(DatabaseError, db.execute, 'select * from k')
+
+        with Connection(self.filename) as db:
+            db.execute("pragma key='secret'")
+            self.assertEqual(db.execute('select * from k').fetchall(),
+                             [('test',)])
 
 
 #

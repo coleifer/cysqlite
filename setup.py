@@ -1,4 +1,6 @@
+import json
 import os
+import subprocess
 import sys
 
 from setuptools import setup
@@ -56,6 +58,48 @@ def _have_load_extension():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+
+OPENSSL = 'openssl/3.5.10'
+
+
+def _conan_openssl(arch):
+    """
+    Install a static OpenSSL for arch (x86_64, x86, armv8 or universal2) with
+    conan. Returns its include and library directories.
+    """
+    if arch == 'universal2':
+        arch = 'armv8|x86_64'
+
+    settings = ['arch=%s' % arch]
+    if sys.platform == 'darwin':
+        settings.extend([
+            'os.version=%s' % ('10.9' if arch == 'x86_64' else '11.0'),
+            'compiler=apple-clang',
+            'compiler.libcxx=libc++'])
+
+    subprocess.run(['conan', 'profile', 'detect', '-f'])
+    # Current OpenSSL recipes are only published to center2.
+    subprocess.run(['conan', 'remote', 'update', 'conancenter',
+                    '--url=https://center2.conan.io'])
+    result = subprocess.run([
+        'conan', 'install', '--requires=%s' % OPENSSL,
+        *[x for s in settings for x in ('-s', s)],
+        '-o', 'openssl/*:no_zlib=True',
+        '-b', 'missing',
+        '-of', os.path.join('build', 'conan', arch),
+        '--deployer=direct_deploy', '--format=json'],
+        stdout=subprocess.PIPE, check=True)
+
+    include_dirs, library_dirs = [], []
+    for node in json.loads(result.stdout)['graph']['nodes'].values():
+        folder = node.get('package_folder')
+        if folder:
+            include_dirs.append(os.path.join(folder, 'include'))
+            library_dirs.append(os.path.join(folder, 'lib'))
+    return include_dirs, library_dirs
+
+
+library_dirs = []
 link_args = []
 
 # Determine how we are building cysqlite. A sqlite3.c/sqlite3.h pair in the
@@ -114,6 +158,10 @@ if have_src:
     sources.append('sqlite3.c')
     include_dirs = ['.']
     libraries = []
+    # Bind the bundled symbols inside the extension. Otherwise a libsqlite3 or
+    # libcrypto the process has already loaded globally is used in their place.
+    if sys.platform.startswith('linux'):
+        link_args.append('-Wl,-Bsymbolic')
     define_macros = [
         ('SQLITE_ALLOW_COVERING_INDEX_SCAN', 1),
         ('SQLITE_ENABLE_FTS3', 1),
@@ -144,6 +192,11 @@ if have_src:
             ('SQLITE_EXTRA_SHUTDOWN', 'sqlcipher_extra_shutdown'),
             ('HAVE_STDINT_H', '1'),
         ])
+        # Wheels link a static OpenSSL. Other builds link the system one.
+        conan_arch = os.environ.get('CYSQLITE_CONAN_ARCH')
+        if conan_arch:
+            openssl_include, library_dirs = _conan_openssl(conan_arch)
+            include_dirs.extend(openssl_include)
         if sys.platform == 'win32':
             link_args.extend([
                 'WS2_32.LIB', 'GDI32.LIB', 'ADVAPI32.LIB', 'CRYPT32.LIB',
@@ -167,6 +220,7 @@ cysqlite_extension = Extension(
     'cysqlite._cysqlite',
     sources=sources,
     include_dirs=include_dirs,
+    library_dirs=library_dirs,
     libraries=libraries,
     define_macros=define_macros,
     extra_compile_args=compile_args,

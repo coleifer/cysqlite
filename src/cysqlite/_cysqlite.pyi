@@ -5,6 +5,7 @@ from typing import (
     ClassVar,
     Iterable,
     Iterator,
+    Literal,
     Mapping,
     Protocol,
     Sequence,
@@ -21,6 +22,7 @@ __all__ = [
     "Cursor",
     "Row",
     "TableFunction",
+    "build",
     "compile_option",
     "complete_statement",
     "connect",
@@ -40,6 +42,7 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # Module-level constants
 
+build: Literal["sqlite3", "sqlcipher", "sqlite3mc"]
 sqlite_version: str
 sqlite_version_info: tuple[int, int, int]
 threadsafety: int

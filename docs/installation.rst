@@ -3,13 +3,15 @@
 Installation
 ============
 
-cysqlite can be installed four ways:
+cysqlite can be installed five ways:
 
 * Binary wheel with SQLite embedded: ``pip install cysqlite``.
+* Binary wheel with encryption, see :ref:`encrypted-wheels`.
 * Source build against the system SQLite:
   ``pip install --no-binary :all: cysqlite``.
 * Self-contained build embedding SQLite, see :ref:`custom-builds`.
-* Encrypted builds, see :ref:`sqlcipher-build` or :ref:`sqlite3mc-build`.
+* Encrypted builds from source, see :ref:`sqlcipher-build` or
+  :ref:`sqlite3mc-build`.
 
 Wheels
 ------
@@ -28,6 +30,28 @@ compiled with most features enabled. Check any build with :func:`compile_option`
     '3.53.3'
     >>> cysqlite.compile_option('ENABLE_FTS5')
     1
+
+.. _encrypted-wheels:
+
+Encrypted wheels
+----------------
+
+Two more distributions embed an encryption library in place of SQLite:
+
+.. code-block:: shell
+
+    pip install cysqlite-sqlcipher  # SQLCipher, OpenSSL linked statically.
+    pip install cysqlite-sqlite3mc  # SQLite3 Multiple Ciphers.
+
+All three distributions install the same ``cysqlite`` module, so install only
+one of them.
+
+.. code-block:: python
+
+    >>> cysqlite.build
+    'sqlcipher'
+    >>> db = cysqlite.connect('app.db')
+    >>> db.execute("PRAGMA key='passphrase'")
 
 Building from source
 --------------------

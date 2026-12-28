@@ -77,6 +77,7 @@ __all__ = [
     'Cursor',
     'Row',
     'TableFunction',
+    'build',
     'compile_option',
     'complete_statement',
     'connect',
@@ -3427,6 +3428,7 @@ class TableFunction(object):
         return ', '.join(accum)
 
 
+build = decode(CYSQLITE_BUILD)
 sqlite_version = decode(sqlite3_version)
 sqlite_version_info = tuple(int(i) if i.isdigit() else i
                             for i in sqlite_version.split('.'))

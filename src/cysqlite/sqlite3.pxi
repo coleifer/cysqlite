@@ -739,3 +739,20 @@ cdef extern from *:
     int CYSQLITE_HAVE_DESERIALIZE
     unsigned char *cysqlite_serialize(sqlite3 *db, const char *zSchema, sqlite3_int64 *piSize, unsigned int mFlags)
     int cysqlite_deserialize(sqlite3 *db, const char *zSchema, unsigned char *pData, sqlite3_int64 szDb, sqlite3_int64 szBuf, unsigned mFlags)
+
+
+# Library cysqlite was built with. The sqlite3mc header identifies itself.
+# setup.py defines SQLITE_HAS_CODEC only when compiling the sqlcipher codec.
+cdef extern from *:
+    """
+    #include "sqlite3.h"
+
+    #if defined(SQLITE3MC_VERSION_STRING)
+    #define CYSQLITE_BUILD "sqlite3mc"
+    #elif defined(SQLITE_HAS_CODEC)
+    #define CYSQLITE_BUILD "sqlcipher"
+    #else
+    #define CYSQLITE_BUILD "sqlite3"
+    #endif
+    """
+    const char *CYSQLITE_BUILD
