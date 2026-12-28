@@ -6,8 +6,10 @@ import gc
 import glob
 import io
 import json
+import mmap
 import os
 import re
+import struct
 import sys
 import threading
 import time
@@ -3650,6 +3652,45 @@ class TestBlob(BaseTestCase):
                         (nbytes,))
         return self.db.last_insert_rowid()
 
+    def test_blob_readline_blocks(self):
+        # Lines are read in blocks of 1024 bytes.
+        data = b''.join(b'x' * n + b'\n' for n in
+                        (0, 1, 1022, 1023, 1024, 1025, 5000)) + b'end'
+        blob = self.db.blob_open('register', 'data',
+                                 self.create_blob_row(len(data)))
+        blob.write(data)
+        blob.seek(0)
+        self.assertEqual(list(blob), io.BytesIO(data).readlines())
+
+        for size in (1, 1023, 1024, 1025, 3000):
+            blob.seek(0)
+            expected = io.BytesIO(data)
+            for i in range(20):
+                self.assertEqual(blob.readline(size), expected.readline(size))
+                self.assertEqual(blob.tell(), expected.tell())
+
+    def test_blob_io_arguments(self):
+        # Sizes and empty values are handled as in io.RawIOBase.
+        blob = self.db.blob_open('register', 'data', self.create_blob_row(6))
+        blob.write(b'a\nb\nc\n')
+        for hint in (0, None):
+            blob.seek(0)
+            self.assertEqual(blob.readlines(hint), [b'a\n', b'b\n', b'c\n'])
+        blob.seek(0)
+        self.assertEqual(blob.readline(None), b'a\n')
+
+        self.assertEqual(blob.write(b''), 0)
+        for value in (0, False, []):
+            with self.assertRaises(TypeError):
+                blob.write(value)
+        blob[4:2] = b''
+
+        if sys.maxsize > 2 ** 32:
+            blob.seek(0)
+            with mmap.mmap(-1, 2 ** 31) as buf:
+                self.assertEqual(blob.readinto(buf), 6)
+                self.assertEqual(buf[:6], b'a\nb\nc\n')
+
     def test_blob_collected_in_cycle(self):
         # An open blob reachable only through a reference cycle.
         blob = self.db.blob_open('register', 'data', self.create_blob_row(8))
@@ -4996,11 +5037,24 @@ class TestRankUDFs(BaseTestCase):
 
         self.assertSearch('things', [(5, -0.166), (3, -0.137)], 'rank_lucene')
         self.assertSearch('believe', [(4, -0.193), (1, -0.132)], 'rank_lucene')
-        self.assertSearch('god faith', [(2, -0.147)], 'rank_lucene')
+        self.assertSearch('god faith', [(2, -0.183)], 'rank_lucene')
         self.assertSearch('"it is"', [(3, -0.137), (4, -0.137)], 'rank_lucene')
+        # In every row, so ranked by term frequency and row length alone.
         self.assertSearch('faith', [
-            (2, 0.036), (5, 0.042), (1, 0.047), (3, 0.049), (4, 0.049)],
-            'rank_lucene')
+            (3, 0), (4, 0), (1, 0), (5, 0), (2, 0)], 'rank_lucene')
+
+    def test_invalid_matchinfo(self):
+        def assertInvalid(nphrase, ncol, nvalues):
+            data = struct.pack('3I', nphrase, ncol, 1) + bytes(4 * nvalues)
+            for fn in (rank_bm25, rank_lucene):
+                with self.assertRaises(ValueError):
+                    fn(data)
+
+        assertInvalid(1, 1, 4)  # Needs 5.
+        assertInvalid(1, 0, 5)
+        assertInvalid(1 << 31, 1, 5)
+        assertInvalid(1, 1 << 31, 5)
+        assertInvalid(1 << 16, 1 << 16, 2 << 16)  # Product overflows.
 
     def test_lucene_weight(self):
         curs = self.db.execute(

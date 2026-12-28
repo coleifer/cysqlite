@@ -2455,7 +2455,7 @@ cdef tuple _blob_range(key, int blob_size):
         start, stop, step = key.indices(blob_size)
         if step != 1:
             raise ValueError('blob slice step value must be 1')
-        return start, stop
+        return start, max(start, stop)
     raise TypeError('blob index must be integer or slice')
 
 
@@ -2578,32 +2578,32 @@ cdef class Blob(object):
         _check_blob(self)
         cdef:
             int remaining = sqlite3_blob_bytes(self.blob) - self.offset
-            int limit, n_read, i
+            int limit, idx
             bytes chunk
-            char *p
+            list accum = []
 
         if remaining == 0:
             return b''
 
-        if size < 0 or size > remaining:
+        if size is None or size < 0 or size > remaining:
             limit = remaining
         else:
             limit = size
 
-        if limit == 0:
-            return b''
-
-        chunk = _blob_read(self, limit, self.offset)
-        p = PyBytes_AS_STRING(chunk)
-
-        n_read = limit
-        for i in range(limit):
-            if p[i] == 10:
-                n_read = i + 1  # Include newline.
+        # Read a block at a time. Reading to the end of the blob for each line
+        # makes iteration quadratic.
+        while limit > 0:
+            chunk = _blob_read(self, min(limit, 1024), self.offset)
+            idx = chunk.find(b'\n')
+            if idx >= 0:
+                chunk = chunk[:idx + 1]  # Include newline.
+            self.offset += len(chunk)
+            accum.append(chunk)
+            if idx >= 0:
                 break
+            limit -= len(chunk)
 
-        self.offset += n_read
-        return chunk if n_read == limit else chunk[:n_read]
+        return b''.join(accum)
 
     def readlines(self, hint=-1):
         _check_blob(self)
@@ -2617,7 +2617,7 @@ cdef class Blob(object):
                 break
             lines.append(line)
             total += len(line)
-            if hint >= 0 and total >= hint:
+            if hint is not None and 0 < hint <= total:
                 break
 
         return lines
@@ -2670,7 +2670,7 @@ cdef class Blob(object):
             return 0
 
         PyObject_GetBuffer(b, &view, PyBUF_CONTIG)
-        n_read = remaining if <int>view.len >= remaining else <int>view.len
+        n_read = <int>min(view.len, <Py_ssize_t>remaining)
         try:
             if sqlite3_blob_read(self.blob, view.buf, n_read, self.offset):
                 self._close()
@@ -2694,9 +2694,6 @@ cdef class Blob(object):
             Py_buffer view
             Py_ssize_t buflen
             bint buffer_acquired = False
-
-        if not data:
-            return 0
 
         blob_size = sqlite3_blob_bytes(self.blob)
 
@@ -3585,6 +3582,16 @@ cdef double *get_weights(int ncol, tuple raw_weights):
     return weights
 
 
+cdef int check_match_info(Py_ssize_t buf_size, int nphrase, int ncol) except -1:
+    # The 'pcnalx' format is 3 + (2 * ncol) + (3 * ncol * nphrase) unsigned
+    # ints. Divide instead of multiplying, since crafted counts overflow.
+    cdef Py_ssize_t avail = buf_size // <Py_ssize_t>sizeof(unsigned int)
+    avail -= 3 + 2 * <Py_ssize_t>ncol
+    if nphrase < 0 or ncol < 1 or nphrase > avail // (3 * <Py_ssize_t>ncol):
+        raise ValueError('matchinfo buffer size incorrect')
+    return 0
+
+
 def rank_lucene(py_match_info, *raw_weights):
     # Usage: rank_lucene(matchinfo(table, 'pcnalx'), 1)
     cdef:
@@ -3601,7 +3608,6 @@ def rank_lucene(py_match_info, *raw_weights):
         int P_O = 0, C_O = 1, N_O = 2, L_O, X_O
         int iphrase, icol, x
         double score = 0.0
-        Py_ssize_t required_size
 
     PyBytes_AsStringAndSize(_match_info_buf, &match_info_buf, &buf_size)
     if buf_size < <Py_ssize_t>(sizeof(unsigned int) * 3):
@@ -3611,18 +3617,13 @@ def rank_lucene(py_match_info, *raw_weights):
     nphrase = match_info[P_O]
     ncol = match_info[C_O]
     total_docs = match_info[N_O]
+    check_match_info(buf_size, nphrase, ncol)
 
     L_O = 3 + ncol
     X_O = L_O + ncol
     weights = get_weights(ncol, raw_weights)
     if weights == NULL:
         raise MemoryError
-
-    required_size = <Py_ssize_t>((X_O + 3 * nphrase * ncol) *
-                                 sizeof(unsigned int))
-    if buf_size < required_size:
-        PyMem_Free(weights)
-        raise ValueError('matchinfo buffer size incorrect')
 
     for iphrase in range(nphrase):
         for icol in range(ncol):
@@ -3637,6 +3638,8 @@ def rank_lucene(py_match_info, *raw_weights):
             doc_length = match_info[L_O + icol]
             docs_with_term = match_info[x + 2] or 1. # n(qi)
             idf = log(total_docs / (docs_with_term + 1.))
+            if idf <= 0.0:
+                idf = 1e-6  # Term is in nearly every row, as in rank_bm25.
             tf = sqrt(term_frequency)
             fieldNorms = 1.0 / sqrt(doc_length)
             score += (idf * tf * fieldNorms * weight)
@@ -3662,7 +3665,6 @@ def rank_bm25(py_match_info, *raw_weights):
         int P_O = 0, C_O = 1, N_O = 2, A_O = 3, L_O, X_O
         int iphrase, icol, x
         double score = 0.0
-        Py_ssize_t required_size
 
     PyBytes_AsStringAndSize(_match_info_buf, &match_info_buf, &buf_size)
     if buf_size < <Py_ssize_t>(sizeof(unsigned int) * 3):
@@ -3682,18 +3684,13 @@ def rank_bm25(py_match_info, *raw_weights):
     nphrase = match_info[P_O]  # n
     ncol = match_info[C_O]
     total_docs = match_info[N_O]  # N
+    check_match_info(buf_size, nphrase, ncol)
 
     L_O = A_O + ncol
     X_O = L_O + ncol
     weights = get_weights(ncol, raw_weights)
     if weights == NULL:
         raise MemoryError
-
-    required_size = <Py_ssize_t>((X_O + 3 * nphrase * ncol) *
-                                 sizeof(unsigned int))
-    if buf_size < required_size:
-        PyMem_Free(weights)
-        raise ValueError('matchinfo buffer size incorrect')
 
     for iphrase in range(nphrase):
         for icol in range(ncol):
