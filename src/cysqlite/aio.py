@@ -237,6 +237,12 @@ class AsyncCursor:
                 raise StopAsyncIteration
         return self._buffer.popleft()
 
+    def __del__(self):
+        # Freeing an unfinished cursor takes the connection mutex, which could
+        # block the event loop. Close it on the worker.
+        if self._cursor is not None and self._cursor.executing:
+            self.conn.queue.put((self._cursor.close, None))
+
     async def close(self):
         if self._cursor is not None:
             cursor, self._cursor = self._cursor, None

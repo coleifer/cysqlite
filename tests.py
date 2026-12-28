@@ -5934,6 +5934,20 @@ class TestAIOPool(unittest.IsolatedAsyncioTestCase):
 
         await begin()
 
+    async def test_drop_cursor_while_busy(self):
+        other = connect(self.filename)
+        async with aconnect(self.filename, timeout=0.5) as db:
+            curs = await db.execute('select 1 union select 2')
+            await db.execute('select 1')  # Worker refers to its last result.
+
+            other.begin('immediate')
+            task = asyncio.create_task(db.begin('immediate'))
+            await asyncio.sleep(0.05)
+            del curs
+            other.commit()
+            await task  # Times out if the event loop was blocked.
+        other.close()
+
     async def test_in_transaction_while_busy(self):
         other = connect(self.filename)
         async with aconnect(self.filename, timeout=0.5) as db:

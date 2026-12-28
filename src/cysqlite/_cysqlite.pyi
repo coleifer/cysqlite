@@ -135,6 +135,7 @@ class Cursor:
     description: tuple[tuple[str, ...], ...] | None
     lastrowid: int | None
     rowcount: int
+    executing: bool
     row_factory: _RowFactory | None
     @property
     def conn(self) -> Connection: ...

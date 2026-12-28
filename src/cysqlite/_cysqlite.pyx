@@ -603,7 +603,7 @@ cdef class Cursor(object):
         readonly int rowcount
         public object row_factory
         Statement stmt
-        bint executing
+        readonly bint executing  # Has rows left to read.
         int step_status
         list row_converters
 
