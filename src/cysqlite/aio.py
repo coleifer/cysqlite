@@ -181,13 +181,19 @@ class AsyncCursor:
     def __init__(self, conn, cursor):
         self.conn = conn
         self._cursor = cursor
-        self._buffer = []
+        self._buffer = deque()  # Rows read ahead by __anext__().
+
+    def _take(self, n):
+        return [self._buffer.popleft() for _ in range(n)]
 
     async def fetchone(self):
+        if self._buffer:
+            return self._buffer.popleft()
         return await self.conn._submit(self._cursor.fetchone)
 
     async def fetchall(self):
-        return await self.conn._submit(self._cursor.fetchall)
+        rows = await self.conn._submit(self._cursor.fetchall)
+        return self._take(len(self._buffer)) + rows
 
     async def scalar(self):
         return await self.conn._submit(self._cursor.scalar)
@@ -205,12 +211,13 @@ class AsyncCursor:
         return self._cursor.rowcount
 
     async def fetchmany(self, size=100, constructor=None):
-        def _fetch():
-            res = self._cursor.fetchmany(size)
-            if constructor is not None:
-                res = constructor(res)
-            return res
-        return await self.conn._submit(_fetch)
+        rows = []
+        buffered = min(size, len(self._buffer))
+        if buffered < size:
+            rows = await self.conn._submit(self._cursor.fetchmany,
+                                           size - buffered)
+        rows = self._take(buffered) + rows
+        return rows if constructor is None else constructor(rows)
 
     def __aiter__(self):
         return self

@@ -5387,6 +5387,23 @@ class TestAIOConnection(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OperationalError):
             await asyncio.wait_for(curs.fetchall(), timeout=2.0)
 
+    async def test_fetch_after_iteration(self):
+        # Iterating reads ahead. Fetching continues from the next row.
+        rows = await self.create_data(250)
+        curs = await self.db.execute('select k, v from t order by k')
+        async for row in curs:
+            break
+        self.assertEqual(row, rows[0])
+        self.assertEqual(await curs.fetchone(), rows[1])
+        self.assertEqual(await curs.fetchmany(10), rows[2:12])
+        self.assertEqual(await curs.fetchmany(100), rows[12:112])
+
+        async for row in curs:
+            break
+        self.assertEqual(row, rows[112])
+        self.assertEqual(await curs.fetchall(), rows[113:])
+        self.assertIsNone(await curs.fetchone())
+
     async def test_cancel_queued_query(self):
         # Cancelling a queued query must not interrupt the one running.
         started, release = threading.Event(), threading.Event()
