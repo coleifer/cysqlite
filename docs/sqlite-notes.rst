@@ -230,7 +230,15 @@ to be usable with the builtin date functions.
 Transactions
 ============
 
-cysqlite operates in pure autocommit mode as this is how SQLite itself operates.
+cysqlite's approach to transaction management:
+
+* :meth:`~Connection.begin` begins a transaction.
+* :meth:`~Connection.commit` commits.
+* :meth:`~Connection.rollback` rolls back.
+* :meth:`~Connection.atomic` provides a context-manager or decorator that wraps
+  the block in a transaction or savepoint. Calls can be nested.
+
+cysqlite operates in autocommit mode as this is how SQLite itself operates.
 Statements execute immediately unless you've explicitly opened a transaction.
 The driver never issues implicit transaction control statements. To use
 transactions, open one with :meth:`~Connection.atomic`, :meth:`~Connection.transaction`,
@@ -270,9 +278,6 @@ SQLite allows only one writer at a time, and a transaction that has performed
 application that holds transactions open longer than necessary, even by
 accident, will see ``OperationalError: database is locked`` under concurrency.
 The standard lib ``sqlite3`` makes this class of bug trivially easy to write.
-You execute an ``UPDATE``, a transaction opens silently, and then your
-application spends more time issuing ``SELECT`` queries or handling other
-things before you call ``commit()``, which finally releases the lock.
 
 ``sqlite3`` transactions use a `string prefix compare <https://github.com/python/cpython/blob/80ba4e10f5070e6d2e35618e08057be44f913965/Modules/_sqlite/statement.c#L82-L91>`_
 to detect if a statement is data-modifying, which triggers the silent ``BEGIN``.
@@ -294,11 +299,11 @@ disable driver transaction management and get something reasonable.
    # management alone.
    >>> db = sqlite3.connect(':memory:', isolation_level=None)
 
-   # Wait, what's this? Legacy??
+   # But it looks like it is "legacy" and may be deprecated.
    >>> db.autocommit == sqlite3.LEGACY_TRANSACTION_CONTROL
    True
 
-   # Whatever, at least we are in autocommit mode.
+   # Verify we are in autocommit-mode.
    >>> db.in_transaction
    False
 
@@ -307,22 +312,22 @@ disable driver transaction management and get something reasonable.
    >>> db.in_transaction
    True
 
-   # Let's get out of this transaction.
+   # Commit and end the transaction.
    >>> db.commit()
    >>> db.in_transaction
    False
 
 At time of writing this still works, but the ``LEGACY_`` prefix indicates it
-may be deprecated soon. In place of isolation level, CPython has a new,
+may be deprecated. In addition to ``isolation_level``, CPython has a new,
 completely separate alternative:
 
 .. code-block:: python
 
-   # Let's do it the way modern Python wants us to.
+   # The new blessed way:
    >>> db = sqlite3.connect(':memory:', autocommit=True)
 
-   # Isolation level returns an empty string. Empty. It means whatever you
-   # want it to mean.
+   # Isolation level returns an empty string.
+   # Empty. It means whatever you want it to mean.
    >>> db.isolation_level
    ''
 
@@ -334,12 +339,12 @@ completely separate alternative:
    >>> db.in_transaction
    True
 
-   # Wait, what the fuck?!
+   # This is where it gets very, very problematic:
    >>> db.commit()
-   >>> db.in_transaction
+   >>> db.in_transaction  # We are still in a transaction!
    True
 
-   >>> db.execute('commit -- who thought this was a good idea?!')
+   >>> db.execute('commit')
    >>> db.in_transaction
    False
 
@@ -354,13 +359,7 @@ until you commit, and a fresh one begins right after. Every connection is
 always in a transaction. This is problematic because of the way SQLite upgrades
 the lock when a write occurs, retaining it until a commit/rollback occurs.
 
-cysqlite's answer to all of this:
-
-* :meth:`~Connection.begin` begins.
-* :meth:`~Connection.commit` commits.
-* :meth:`~Connection.rollback` rolls back.
-* :meth:`~Connection.atomic` provides a context-manager or decorator that wraps
-  the block in a transaction or savepoint. Calls can be nested.
+cysqlite keeps thing simple.
 
 .. _transactions-recommended:
 
