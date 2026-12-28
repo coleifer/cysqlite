@@ -91,9 +91,11 @@ class Pool(object):
         while not self._readers.empty():
             try:
                 conn = self._readers.get_nowait()
-                conn.close()
             except queue.Empty:
                 break
+            if conn is not None:
+                conn.close()
+        self._readers.put(None)  # Wake anyone waiting for a reader.
 
 
 class _ConnectionContext(object):
@@ -104,6 +106,9 @@ class _ConnectionContext(object):
 class _Reader(_ConnectionContext):
     def __enter__(self):
         self.conn = self.pool._readers.get()
+        if self.conn is None:
+            self.pool._readers.put(None)  # Wake the next one too.
+            raise InterfaceError('Pool is closed')
         return self.conn
 
     def __exit__(self, exc_type, exc_val, exc_tb):

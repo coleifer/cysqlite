@@ -343,12 +343,18 @@ class Pool(_Pool):
                 await self._writer.close()
                 self._writer = None
         while not self._readers.empty():
-            await self._readers.get_nowait().close()
+            conn = self._readers.get_nowait()
+            if conn is not None:
+                await conn.close()
+        self._readers.put_nowait(None)  # Wake anyone waiting for a reader.
 
 
 class _AsyncReader(_ConnectionContext):
     async def __aenter__(self):
         self.conn = await self.pool._readers.get()
+        if self.conn is None:
+            self.pool._readers.put_nowait(None)  # Wake the next one too.
+            raise InterfaceError('Pool is closed')
         return self.conn
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):

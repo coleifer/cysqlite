@@ -5310,6 +5310,27 @@ class TestPool(unittest.TestCase):
             with self.pool.writer() as conn:
                 pass
 
+    def test_close_wakes_waiting_readers(self):
+        pool = Pool(self.filename, readers=1)
+        errors = []
+        def wait():
+            try:
+                with pool.reader():
+                    pass
+            except InterfaceError as exc:
+                errors.append(exc)
+
+        with pool.reader() as conn:
+            threads = [threading.Thread(target=wait, daemon=True)
+                       for _ in range(3)]
+            for t in threads: t.start()
+            time.sleep(0.05)
+            pool.close()
+            for t in threads: t.join(2)
+            self.assertEqual(len(errors), 3)
+            self.assertEqual(conn.execute_scalar('select 1'), 1)
+        pool.close()
+
     def test_close_waits_for_writer(self):
         with self.pool.writer() as conn:
             conn.execute('create table g(k)')
@@ -6042,6 +6063,22 @@ class TestAIOPool(unittest.IsolatedAsyncioTestCase):
             await task  # Times out if the event loop was blocked.
             self.assertTrue(db.in_transaction)
         other.close()
+
+    async def test_close_wakes_waiting_readers(self):
+        pool = APool(self.filename, readers=1)
+        async def wait():
+            async with pool.reader():
+                pass
+
+        async with pool.reader() as conn:
+            tasks = [asyncio.create_task(wait()) for _ in range(3)]
+            await asyncio.sleep(0.05)
+            await pool.close()
+            for task in tasks:
+                with self.assertRaises(InterfaceError):
+                    await asyncio.wait_for(task, 2)
+            self.assertEqual(await conn.execute_scalar('select 1'), 1)
+        await pool.close()
 
     async def test_close_waits_for_writer(self):
         async with self.pool.writer() as conn:
