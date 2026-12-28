@@ -521,6 +521,20 @@ class TestConnection(BaseTestCase):
 class TestCheckConnection(BaseTestCase):
     filename = ':memory:'
 
+    def test_none_arguments(self):
+        class Tbl(TableFunction):
+            columns = ['value']
+
+        for fn, args in (
+                (Cursor, (None,)),
+                (Blob, (None, 'tbl', 'col', 1)),
+                (Row, (None, (1,))),
+                (dict_factory, (None, (1,))),
+                (Tbl.register, (None,)),
+                (self.db.backup, (None,))):
+            with self.assertRaises(TypeError):
+                fn(*args)
+
     def test_check_connection(self):
         self.assertFalse(self.db.is_closed())
         self.assertEqual(self.db.changes(), 0)

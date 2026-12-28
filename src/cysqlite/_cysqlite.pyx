@@ -215,7 +215,7 @@ cdef class Row(object):
         object _description
         dict _name_map
 
-    def __cinit__(self, Cursor cursor, tuple data):
+    def __cinit__(self, Cursor cursor not None, tuple data):
         self._data = data
         self._description = cursor.description
         self._name_map = None
@@ -307,7 +307,7 @@ cdef class Row(object):
         return dict(self.items())
 
 
-def dict_factory(Cursor cursor, tuple row):
+def dict_factory(Cursor cursor not None, tuple row):
     return {d[0]: v for d, v in zip(cursor.description, row)}
 
 
@@ -607,7 +607,7 @@ cdef class Cursor(object):
         int step_status
         list row_converters
 
-    def __cinit__(self, Connection conn):
+    def __cinit__(self, Connection conn not None):
         self.conn = conn
         self.stmt = None
         self.executing = False
@@ -1394,8 +1394,8 @@ cdef class Connection(_callable_context_manager):
         check_connection(self)
         return Atomic(self, lock)
 
-    def backup(self, Connection dest, pages=None, name=None, progress=None,
-               dest_name=None):
+    def backup(self, Connection dest not None, pages=None, name=None,
+               progress=None, dest_name=None):
         check_connection(self)
         cdef:
             bytes bsrcname = encode(name or 'main')
@@ -2477,7 +2477,7 @@ cdef class Blob(object):
         sqlite3_blob *blob
         object __weakref__
 
-    def __init__(self, Connection conn, table, column, rowid,
+    def __init__(self, Connection conn not None, table, column, rowid,
                  read_only=False, database=None):
         cdef:
             bytes btable = encode(table)
@@ -3273,7 +3273,7 @@ class TableFunction(object):
     _required_params = None
 
     @classmethod
-    def register(cls, Connection conn):
+    def register(cls, Connection conn not None):
         if cls.columns is None:
             raise ProgrammingError(f'{cls.__name__}.columns must be defined')
 
