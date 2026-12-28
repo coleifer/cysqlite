@@ -2345,6 +2345,7 @@ cdef class Savepoint(_callable_context_manager):
         Connection conn
         object quoted_sid
         object sid
+        bint outermost  # Began the transaction, rather than nested in one.
 
     def __init__(self, Connection conn, sid=None):
         self.conn = conn
@@ -2352,6 +2353,7 @@ cdef class Savepoint(_callable_context_manager):
         self.quoted_sid = _quote_ident(self.sid)
 
     def _begin(self):
+        self.outermost = not self.conn.in_transaction
         self.conn._execute_internal(f'SAVEPOINT {self.quoted_sid}')
 
     def commit(self, begin=True):
@@ -2360,6 +2362,15 @@ cdef class Savepoint(_callable_context_manager):
 
     def rollback(self):
         self.conn._execute_internal(f'ROLLBACK TO SAVEPOINT {self.quoted_sid}')
+
+    def _abort(self):
+        # ROLLBACK TO leaves the savepoint open, so release it as well. For the
+        # outermost that would be a commit, so end the transaction instead.
+        if self.outermost:
+            self.conn.rollback()
+        else:
+            self.rollback()
+            self.commit(begin=False)
 
     def __enter__(self):
         self._begin()
@@ -2371,14 +2382,14 @@ cdef class Savepoint(_callable_context_manager):
 
         if exc_type:
             try:
-                self.rollback()
+                self._abort()
             except Exception as exc:
                 raise exc_val from exc
         else:
             try:
                 self.commit(begin=False)
             except Exception:
-                self.rollback()
+                self._abort()
                 raise
 
 

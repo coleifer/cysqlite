@@ -2169,7 +2169,7 @@ class TestTransactions(BaseTestCase):
         with self.db.transaction():
             for i in range(100):
                 try:
-                    with self.db.savepoint():
+                    with self.db.savepoint('s'):
                         self.db.execute(
                             'INSERT INTO kv (key, value) VALUES (?, ?)',
                             (f'k{i}', f'v{i}'))
@@ -2180,14 +2180,27 @@ class TestTransactions(BaseTestCase):
             # Table should be empty - all savepoints rolled back.
             self.assertCount(0)
 
-            # The real test: if savepoints weren't released, SQLite's
-            # internal savepoint stack has 50 entries. Verify we can still
-            # create and use new savepoints without issue, and that
-            # PRAGMA compile-time savepoint limits aren't hit.
+            # None of them are still open.
+            with self.assertRaises(OperationalError):
+                self.db.execute('release savepoint s')
+
             with self.db.savepoint():
                 self.db.execute(
                     'INSERT INTO kv (key, value) VALUES (?, ?)', ('ok', 'ok'))
         self.assertCount(1)
+
+    def test_savepoint_outermost(self):
+        # A failed savepoint ends the transaction it began, without a commit.
+        commits = []
+        self.db.commit_hook(lambda: commits.append(1))
+        with self.assertRaises(ValueError):
+            with self.db.savepoint():
+                self.create_rows(('k1', 'v1', 1))
+                raise ValueError('force rollback')
+
+        self.assertTrue(self.db.autocommit())
+        self.assertCount(0)
+        self.assertEqual(commits, [])
 
 
 class TestUserDefinedCallbacks(BaseTestCase):
@@ -2812,6 +2825,41 @@ class TestUserDefinedCallbacks(BaseTestCase):
         self.assertEqual(len(results), 103)
 
         self.assertCallbackError('progress fail', ValueError)
+
+    def test_callback_keyboard_interrupt(self):
+        # Ctrl-C has to abort the statement, not be taken for a result.
+        def interrupt(*args):
+            raise KeyboardInterrupt
+
+        rows = self.db.execute('select * from kv').fetchall()
+        self.db.create_function(interrupt, 'interrupt')
+        with self.assertRaises(KeyboardInterrupt):
+            self.db.execute('update kv set extra = interrupt(extra)')
+
+        for hook in (self.db.commit_hook, self.db.authorizer,
+                     self.db.progress):
+            hook(interrupt)
+            with self.assertRaises(KeyboardInterrupt):
+                self.db.execute('delete from kv')
+            hook(None)
+
+        curs = self.db.execute('select * from kv')
+        self.assertEqual(curs.fetchall(), rows)
+
+    def test_hook_collected_in_cycle(self):
+        # The hook must not run while the cycle is being collected.
+        class Repo(object):
+            def __init__(self, db):
+                self.db = db
+                self.db.trace(self.on_query)
+                self.curs = db.execute('select 1 union select 2')
+
+            def on_query(self, *args):
+                pass
+
+        for i in range(50):
+            Repo(Connection(':memory:'))
+        gc.collect()
 
     def test_progress_interrupt(self):
         # Any truthy return value interrupts the query.
@@ -5331,6 +5379,33 @@ class TestAIOConnection(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await queued
 
+    async def test_cancel_queued_commit(self):
+        # The commit runs even if its task is cancelled before it starts.
+        started, release = threading.Event(), threading.Event()
+        def block():
+            started.set()
+            release.wait()
+        self.db.conn.create_function(block, 'block', 0)
+        await self.create_data(0)
+
+        async def write():
+            async with self.db.atomic():
+                await self.insert('k1')
+                tasks.append(asyncio.create_task(
+                    self.db.execute('select block()')))
+                await asyncio.sleep(0)
+
+        tasks = [asyncio.create_task(write())]
+        await asyncio.get_running_loop().run_in_executor(None, started.wait)
+        tasks[0].cancel()
+        release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await tasks[0]
+        await tasks[1]
+
+        await self.assertT(['k1'])  # Runs after the commit.
+        self.assertFalse(self.db.in_transaction)
+
     async def test_execute(self):
         curs = await self.db.execute('select 1')
         self.assertEqual(await curs.fetchall(), [(1,)])
@@ -5747,6 +5822,57 @@ class TestAIOPool(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InterfaceError):
             async with self.pool.writer() as conn:
                 pass
+
+    async def test_cancel_begin(self):
+        # A cancelled BEGIN is undone when it gets the lock.
+        other = connect(self.filename)
+        other.execute('create table g(k)')
+
+        async def write(k):
+            async with db.atomic('immediate'):
+                await db.execute('insert into g(k) values (?)', (k,))
+
+        async with aconnect(self.filename) as db:
+            other.begin('immediate')
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(write('k1'), 0.05)
+            other.commit()
+
+            await write('k2')
+            self.assertFalse(db.in_transaction)
+        self.assertEqual(other.execute('select k from g').fetchall(),
+                         [('k2',)])
+        other.close()
+
+    async def test_cancel_writer(self):
+        # The timeout does not wait for the lock.
+        async def begin():
+            async with self.pool.writer() as conn:
+                async with conn.atomic('immediate'):
+                    pass
+
+        other = connect(self.filename)
+        other.begin('immediate')
+        start = time.monotonic()
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(begin(), 0.05)
+        self.assertLess(time.monotonic() - start, 1)  # Pool waits 2s.
+        other.commit()
+        other.close()
+
+        await begin()
+
+    async def test_in_transaction_while_busy(self):
+        other = connect(self.filename)
+        async with aconnect(self.filename, timeout=0.5) as db:
+            other.begin('immediate')
+            task = asyncio.create_task(db.begin('immediate'))
+            await asyncio.sleep(0.05)
+            self.assertFalse(db.in_transaction)
+            other.commit()
+            await task  # Times out if the event loop was blocked.
+            self.assertTrue(db.in_transaction)
+        other.close()
 
     async def test_close_waits_for_writer(self):
         async with self.pool.writer() as conn:

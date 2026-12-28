@@ -23,6 +23,7 @@ class AsyncConnection(object):
         self._closed = False
         self._lock = threading.Lock()
         self._running = None  # Future of the job the worker is running.
+        self._in_transaction = conn.in_transaction
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -55,6 +56,7 @@ class AsyncConnection(object):
                 result, exc = fn(), None
             except BaseException as e:
                 result, exc = None, e
+            self._in_transaction = self.conn.in_transaction
             # Cleared before resolving so a late cancel cannot interrupt the
             # next job.
             with self._lock:
@@ -153,7 +155,17 @@ class AsyncConnection(object):
 
     @property
     def in_transaction(self):
-        return self.conn.in_transaction
+        # As of the last finished job. Asking SQLite takes the connection
+        # mutex, which would block the event loop while a query runs.
+        return self._in_transaction
+
+    def _rollback_open(self):
+        # Runs on the worker, after anything still in progress. Not awaited,
+        # which could mean waiting for a lock after a timeout.
+        def rollback():
+            if self.conn.in_transaction:
+                self.conn.rollback()
+        self._submit(rollback)
 
     def pragma(self, *args, **kwargs):
         return self._submit(self.conn.pragma, *args, **kwargs)
@@ -226,14 +238,29 @@ class _AsyncTransactionWrapper(object):
     def get_wrapper(self):
         raise NotImplementedError
 
+    def _enter(self):
+        self._txn.__enter__()
+        self._entered = True
+
+    def _undo_enter(self, exc):
+        if self._entered:
+            self._txn.__exit__(type(exc), exc, exc.__traceback__)
+
     async def __aenter__(self):
         self._txn = self.get_wrapper()
-        await self.conn._submit(self._txn.__enter__)
+        self._entered = False
+        try:
+            await self.conn._submit(self._enter)
+        except asyncio.CancelledError as exc:
+            # The worker may already be running BEGIN. Undo it afterwards.
+            self.conn._submit(self._undo_enter, exc)
+            raise
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        await self.conn._submit(partial(self._txn.__exit__, exc_type, exc_val,
-                                        exc_tb))
+        # Shielded, so a queued commit or rollback runs even if cancelled.
+        await asyncio.shield(self.conn._submit(
+            self._txn.__exit__, exc_type, exc_val, exc_tb))
 
     async def commit(self, *args):
         await self.conn._submit(partial(self._txn.commit, *args))
@@ -307,8 +334,8 @@ class _AsyncReader(_ConnectionContext):
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self.conn is not None:
             try:
-                if self.conn.in_transaction:
-                    await self.conn.rollback()
+                if exc_type or self.conn.in_transaction:
+                    self.conn._rollback_open()
             finally:
                 if self.pool._closed:
                     await self.conn.close()
@@ -324,8 +351,8 @@ class _AsyncWriter(_ConnectionContext):
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         try:
-            if self.conn.in_transaction:
-                await self.conn.rollback()
+            if exc_type or self.conn.in_transaction:
+                self.conn._rollback_open()
         finally:
             self.conn = None
             self.pool._writer_lock.release()
