@@ -2591,10 +2591,11 @@ class TestUserDefinedCallbacks(BaseTestCase):
         self.assertTrue(self.db.autocommit())
         self.assertCount(3)
 
-        with self.assertRaises(OperationalError):
+        with self.assertRaises(IntegrityError) as ctx:
             with self.db.atomic():
                 self.db.execute('delete from kv')
                 self.assertCount(0)
+        self.assertCausedBy(ctx.exception, 'cancelling', ValueError)
         self.assertCount(3)
 
         state[0] = 1
@@ -3205,6 +3206,26 @@ class TestBackup(BaseTestCase):
         super(TestBackup, self).tearDown()
         for f in glob.glob('/tmp/cysqlite_backup.db*'):
             os.unlink(f)
+
+    def test_backup_error(self):
+        filename = '/tmp/cysqlite_backup.db'
+        self.db.backup_to_file(filename)
+        with Connection(filename, flags=SQLITE_OPEN_READONLY) as dest:
+            with self.assertRaises(ReadOnlyError):
+                self.db.backup(dest)
+
+    def test_backup_source_closed(self):
+        # The backup is finished, so the destination is left usable.
+        def close(*args):
+            src.close()
+
+        src = Connection(':memory:')
+        src.execute('create table g (k)')
+        with Connection(':memory:') as dest:
+            with self.assertRaises(OperationalError):
+                src.backup(dest, pages=1, progress=close)
+            dest.execute('create table h (k)')
+            self.assertEqual(dest.get_tables(), ['h'])
 
     def test_backup(self):
         curs = self.db.cursor()
@@ -3988,6 +4009,14 @@ class TestLargeValues(BaseTestCase):
 
     def assertCount(self, ct):
         self.assertEqual(self.db.execute('select count(*) from g').scalar(), ct)
+
+    def test_bind_error(self):
+        # The message does not include the value.
+        self.db.setlimit(SQLITE_LIMIT_LENGTH, 1000)
+        with self.assertRaises(DataError) as ctx:
+            self.db.execute('select ?, ?', (1, 'x' * 2000))
+        self.assertIn('parameter 2', str(ctx.exception))
+        self.assertNotIn('xxx', str(ctx.exception))
 
     def test_large_insert_select(self):
         data = [(i, 'v%08d' % i) for i in range(10000)]

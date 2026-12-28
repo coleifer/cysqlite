@@ -478,7 +478,7 @@ cdef class Statement(object):
             if rc != SQLITE_OK:
                 sqlite3_clear_bindings(self.st)
                 raise_sqlite_error(self.conn,
-                                   'error binding parameter %s: ' % param)
+                                   f'error binding parameter {i + 1}: ')
 
         return 0
 
@@ -1431,12 +1431,10 @@ cdef class Connection(_callable_context_manager):
                     with nogil:
                         sqlite3_sleep(250)
                     busy_ms += 250
-                elif rc == SQLITE_DONE:
-                    break
                 elif rc != SQLITE_OK:
-                    raise_sqlite_error(dest, 'error backing up database: ')
+                    break  # Done or failed.
         finally:
-            check_connection(self)
+            # Returns any error from the last step, and sets it on dest.
             with nogil:
                 rc = sqlite3_backup_finish(backup)
 
@@ -2334,7 +2332,9 @@ cdef class Transaction(_callable_context_manager):
                 try:
                     self.commit(False)
                 except Exception:
-                    self.rollback(False)
+                    # If a commit hook refused, SQLite already rolled back.
+                    if self.conn.in_transaction:
+                        self.rollback(False)
                     raise
         finally:
             self.conn._transaction_depth -= 1
