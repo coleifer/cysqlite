@@ -3145,7 +3145,13 @@ cdef int cyBestIndex(sqlite3_vtab *pBase, sqlite3_index_info *pIdxInfo) \
         if col_idx < 0 or col_idx >= nParams:
             continue
 
-        columns.append(table_func_cls.params[col_idx])
+        # Take one constraint per param. SQLite checks any others itself, by
+        # comparing them with the hidden column.
+        param = table_func_cls.params[col_idx]
+        if param in columns:
+            continue
+
+        columns.append(param)
         nArg += 1
         pIdxInfo.aConstraintUsage[i].argvIndex = nArg
         pIdxInfo.aConstraintUsage[i].omit = 1

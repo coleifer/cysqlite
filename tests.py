@@ -4765,6 +4765,23 @@ class TestCreateTableFunction(BaseTestCase):
     def values(self, sql, params=None):
         return [row for row, in self.db.execute(sql, params)]
 
+    def test_repeated_param(self):
+        # Every constraint on a param applies, not just the last one.
+        @self.db.table_function(columns=['value'])
+        def series(start, stop):
+            for i in range(start, stop):
+                yield (i,)
+
+        def assertRows(where, expected):
+            curs = self.db.execute('select value from series(0, 3) ' + where)
+            self.assertEqual([value for value, in curs], expected)
+
+        assertRows('where start = 0', [0, 1, 2])
+        assertRows('where start = 1', [])
+        assertRows('where start = 0 and stop = 3', [0, 1, 2])
+        assertRows('where start = 0 and stop = 9', [])
+        assertRows('where start in (0, 1)', [0, 1, 2])
+
     def test_generator_positional_args(self):
         def series(start, stop, step=1):
             i = start
