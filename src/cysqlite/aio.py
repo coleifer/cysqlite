@@ -23,6 +23,7 @@ class AsyncConnection(object):
         self._closed = False
         self._lock = threading.Lock()
         self._running = None  # Future of the job the worker is running.
+        self._interrupted = False
         self._in_transaction = conn.in_transaction
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -61,6 +62,11 @@ class AsyncConnection(object):
             # next job.
             with self._lock:
                 self._running = None
+                interrupted, self._interrupted = self._interrupted, False
+            if interrupted:
+                # SQLite fails every statement until no cursor is left open.
+                # The interrupt already ended those cursors, so drop them.
+                self.conn.finalize_statements()
             if fut is not None:
                 self.loop.call_soon_threadsafe(self._resolve, fut, exc, result)
 
@@ -84,6 +90,7 @@ class AsyncConnection(object):
             # running one may belong to another task.
             with self._lock:
                 if self._running is fut and not self.conn.is_closed():
+                    self._interrupted = True
                     self.conn.interrupt()
             raise
 
@@ -189,14 +196,14 @@ class AsyncCursor:
     async def fetchone(self):
         if self._buffer:
             return self._buffer.popleft()
-        return await self.conn._submit(self._cursor.fetchone)
+        return await self.conn._submit_query(self._cursor.fetchone)
 
     async def fetchall(self):
-        rows = await self.conn._submit(self._cursor.fetchall)
+        rows = await self.conn._submit_query(self._cursor.fetchall)
         return self._take(len(self._buffer)) + rows
 
     async def scalar(self):
-        return await self.conn._submit(self._cursor.scalar)
+        return await self.conn._submit_query(self._cursor.scalar)
 
     @property
     def description(self):
@@ -214,8 +221,8 @@ class AsyncCursor:
         rows = []
         buffered = min(size, len(self._buffer))
         if buffered < size:
-            rows = await self.conn._submit(self._cursor.fetchmany,
-                                           size - buffered)
+            rows = await self.conn._submit_query(self._cursor.fetchmany,
+                                                 size - buffered)
         rows = self._take(buffered) + rows
         return rows if constructor is None else constructor(rows)
 

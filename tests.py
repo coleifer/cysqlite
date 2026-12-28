@@ -5404,6 +5404,30 @@ class TestAIOConnection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await curs.fetchall(), rows[113:])
         self.assertIsNone(await curs.fetchone())
 
+    async def test_cancel_running_query(self):
+        # The connection still works, even if another cursor was open.
+        curs = await self.db.execute('select 1 union select 2')
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(self.db.execute(
+                'with recursive c(x) as (select 1 union all select x + 1 '
+                'from c) select count(*) from c'), 0.05)
+
+        self.assertEqual(await self.db.execute_scalar('select 3'), 3)
+        with self.assertRaises(OperationalError):
+            await curs.fetchall()
+
+    async def test_cancel_fetch(self):
+        # Cancelling a fetch stops the query. The first row is quick to get.
+        curs = await self.db.execute(
+            'select 0 union all select * from ('
+            'with recursive c(x) as (select 1 union all select x + 1 '
+            'from c where x < 3000000) select count(*) from c)')
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(curs.fetchall(), 0.05)
+
+        self.assertEqual(await asyncio.wait_for(
+            self.db.execute_scalar('select 3'), 0.5), 3)
+
     async def test_cancel_queued_query(self):
         # Cancelling a queued query must not interrupt the one running.
         started, release = threading.Event(), threading.Event()
