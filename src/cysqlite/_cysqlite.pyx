@@ -133,6 +133,8 @@ cdef raise_sqlite_error(Connection conn, unicode msg):
     if conn is not None and conn._callback_error is not None:
         cause = conn._callback_error
         conn._callback_error = None
+        if not isinstance(cause, Exception):
+            raise cause  # Ctrl-C or sys.exit() inside a callback.
 
     if db != NULL:
         code = sqlite3_errcode(db)
@@ -712,7 +714,7 @@ cdef class Cursor(object):
 
                 self.rowcount = self.rowcount + self.conn.changes()
                 self.stmt.reset()
-        except Exception:
+        except BaseException:
             self.abort()
             raise
 
@@ -1956,7 +1958,7 @@ cdef void _function_cb(sqlite3_context *ctx, int argc, sqlite3_value **argv) noe
         params = sqlite_to_python(argc, argv)
         result = cb.fn(*params)
         python_to_sqlite(ctx, result)
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(cb.conn, exc)
         sqlite3_result_error(ctx, b'error in user-defined function', -1)
 
@@ -1990,7 +1992,7 @@ cdef _AggregateWrapper get_aggregate(sqlite3_context *ctx):
 
     try:
         aggregate = cb.fn()  # Create aggregate instance.
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(cb.conn, exc)
         sqlite3_result_error(ctx, b'error in user-defined aggregate', -1)
         return
@@ -2016,7 +2018,7 @@ cdef void _step_cb(sqlite3_context *ctx, int argc, sqlite3_value **argv) noexcep
     try:
         params = sqlite_to_python(argc, argv)
         wrapper.aggregate.step(*params)
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(wrapper.conn, exc)
         sqlite3_result_error(ctx, b'error in user-defined aggregate', -1)
 
@@ -2032,7 +2034,7 @@ cdef void _finalize_cb(sqlite3_context *ctx) noexcept with gil:
     try:
         result = wrapper.aggregate.finalize()
         python_to_sqlite(ctx, result)
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(wrapper.conn, exc)
         sqlite3_result_error(ctx, b'error in user-defined aggregate', -1)
 
@@ -2053,7 +2055,7 @@ cdef void _value_cb(sqlite3_context *ctx) noexcept with gil:
     try:
         result = wrapper.aggregate.value()
         python_to_sqlite(ctx, result)
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(wrapper.conn, exc)
         sqlite3_result_error(ctx, b'error in user-defined window function', -1)
 
@@ -2069,7 +2071,7 @@ cdef void _inverse_cb(sqlite3_context *ctx, int argc, sqlite3_value **params) no
 
     try:
         wrapper.aggregate.inverse(*sqlite_to_python(argc, params))
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(wrapper.conn, exc)
         sqlite3_result_error(ctx, b'error in user-defined window function', -1)
 
@@ -2107,7 +2109,7 @@ cdef int _commit_cb(void *data) noexcept with gil:
     try:
         if cb.fn():
             return SQLITE_ERROR
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(cb.conn, exc)
         return SQLITE_ERROR
 
@@ -2201,7 +2203,7 @@ cdef int _auth_cb(void *data, int op, const char *p1, const char *p2,
 
     try:
         rc = cb.fn(op, s1, s2, s3, s4)
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(cb.conn, exc)
         rc = SQLITE_ERROR
     return rc
@@ -2256,9 +2258,9 @@ cdef int _progress_cb(void *data) noexcept with gil:
     # If returns non-zero, the operation is interrupted.
     try:
         return 1 if cb.fn() else 0
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(cb.conn, exc)
-        return SQLITE_OK
+        return 0 if isinstance(exc, Exception) else 1
 
 
 cdef int _exec_callback(void *data, int argc, char **argv, char **colnames) noexcept with gil:
@@ -2275,7 +2277,7 @@ cdef int _exec_callback(void *data, int argc, char **argv, char **colnames) noex
                  for i in range(argc)])
     try:
         callback(row)
-    except Exception as exc:
+    except BaseException as exc:
         _capture_exc(conn, exc)
         return SQLITE_ERROR
 
@@ -2837,7 +2839,7 @@ cdef int cyConnect(sqlite3 *db, void *pAux, int argc, const char *const*argv,
     try:
         schema = encode('CREATE TABLE x(%s);' %
                         table_func_cls.get_table_columns_declaration())
-    except Exception as exc:
+    except BaseException as exc:
         err = encode(f'Failed to get schema: {exc}')
         pzErr[0] = sqlite3_mprintf('%s', <const char *>err)
         return SQLITE_ERROR
@@ -2892,7 +2894,7 @@ cdef int cyOpen(sqlite3_vtab *pBase, sqlite3_vtab_cursor **ppCursor) noexcept wi
     try:
         table_func = table_func_cls()
         params = {}
-    except Exception as exc:
+    except BaseException as exc:
         _vtab_capture_exc(pVtab, exc, b'Table function init failed: ')
         sqlite3_free(pCur)
         return SQLITE_ERROR
@@ -2972,23 +2974,19 @@ cdef int _vtab_advance(cysqlite_cursor *pCur, cysqlite_vtab *pVtab,
         Py_DECREF(<tuple>pCur.row_data)
         pCur.row_data = NULL
 
-    # Every path below sets `stopped`, except a BaseException escaping this
-    # noexcept function. Keep the reset so that case behaves as it always has.
-    pCur.stopped = False
-
     try:
         raw = table_func.iterate(pCur.idx)
     except StopIteration:
         pCur.stopped = True
         return SQLITE_OK
-    except Exception as exc:
+    except BaseException as exc:
         _vtab_capture_exc(pVtab, exc, b'iterate() raised: ')
         pCur.stopped = True
         return SQLITE_ERROR
 
     try:
         _store_row(pCur, table_func, raw)
-    except Exception as exc:
+    except BaseException as exc:
         _vtab_capture_exc(pVtab, exc, b'iterate() returned invalid row: ')
         pCur.stopped = True
         return SQLITE_ERROR
@@ -3031,7 +3029,7 @@ cdef int cyColumn(sqlite3_vtab_cursor *pBase, sqlite3_context *ctx,
         names = (<object>(<cysqlite_vtab *>pBase.pVtab).table_func_cls).params
         return python_to_sqlite(
             ctx, (<dict>pCur.params).get(names[iCol - len(row_data)]))
-    except Exception as exc:
+    except BaseException as exc:
         _vtab_capture_exc(<cysqlite_vtab *>pBase.pVtab, exc,
                           b'error converting column value: ')
         return SQLITE_ERROR
@@ -3092,7 +3090,7 @@ cdef int cyFilter(sqlite3_vtab_cursor *pBase, int idxNum,
 
     try:
         table_func.initialize(**query)
-    except Exception as exc:
+    except BaseException as exc:
         _vtab_capture_exc(pVtab, exc, b'initialize() raised: ')
         return SQLITE_ERROR
 
@@ -3203,7 +3201,7 @@ cdef int cyUpdate(sqlite3_vtab *pBase, int argc, sqlite3_value **argv,
     except NotImplementedError:
         set_vtab_error(pBase, b'Operation not implemented')
         return SQLITE_READONLY
-    except Exception as exc:
+    except BaseException as exc:
         _vtab_capture_exc(pVtab, exc, b'update failed: ')
         return SQLITE_ERROR
 
