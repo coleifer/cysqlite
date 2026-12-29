@@ -68,6 +68,7 @@ Example usage:
    installation
    migration
    sqlite-notes
+   encryption
    functions
    api
    utils

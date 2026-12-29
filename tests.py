@@ -5270,10 +5270,33 @@ class TestEncryption(unittest.TestCase):
                 continue
             self.assertEqual(build, name)
 
+    def test_key_quoting(self):
+        accum = []
+        with Connection(self.filename) as db:
+            db.trace(lambda code, sid, sql, ns: accum.append(sql))
+            db.pragma('key', "it's a -- secret")
+            db.pragma('HEXKEY', 'c0ffee')
+            self.assertRaises(TypeError, db.pragma, 'key', None)
+            self.assertRaises(TypeError, db.pragma, 'rekey', 1)
+
+        self.assertEqual(accum, [
+            "PRAGMA key = 'it''s a -- secret'",
+            "PRAGMA HEXKEY = 'c0ffee'"])
+
+    def test_check_database(self):
+        with Connection(self.filename) as db:
+            self.assertTrue(db.check_database())
+
+        with open(self.filename, 'wb') as fh:
+            fh.write(b'not a database' * 100)
+
+        with Connection(self.filename) as db:
+            self.assertFalse(db.check_database())
+
     @unittest.skipIf(build == 'sqlite3', 'requires sqlcipher or sqlite3mc')
     def test_key(self):
-        with Connection(self.filename) as db:
-            db.execute("pragma key='secret'")
+        pragmas = {'key': "it's a -- secret"}
+        with Connection(self.filename, pragmas=pragmas) as db:
             db.execute('create table k (data)')
             db.execute('insert into k (data) values (?)', ('test',))
 
@@ -5281,10 +5304,18 @@ class TestEncryption(unittest.TestCase):
             self.assertNotEqual(fh.read(15), b'SQLite format 3')
 
         with Connection(self.filename) as db:
+            self.assertFalse(db.check_database())
             self.assertRaises(DatabaseError, db.execute, 'select * from k')
 
+        with Connection(self.filename, pragmas=pragmas) as db:
+            self.assertTrue(db.check_database())
+            self.assertEqual(db.execute('select * from k').fetchall(),
+                             [('test',)])
+            db.pragma('rekey', 'new -- secret')
+
+        # The whole passphrase is the key, comment marker included.
         with Connection(self.filename) as db:
-            db.execute("pragma key='secret'")
+            db.execute("pragma key = 'new -- secret'")
             self.assertEqual(db.execute('select * from k').fetchall(),
                              [('test',)])
 
@@ -5952,6 +5983,9 @@ class TestAIOConnection(unittest.IsolatedAsyncioTestCase):
             await self.assertT([2, 3])
 
         await self.assertT([2, 3])
+
+    async def test_check_database(self):
+        self.assertTrue(await self.db.check_database())
 
     async def test_pragma(self):
         result = await self.db.pragma('journal_mode')

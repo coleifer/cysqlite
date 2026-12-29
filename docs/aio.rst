@@ -438,6 +438,14 @@ AsyncConnection
       :return: tuple of ``(wal_size, checkpointed_pages)``.
       :rtype: tuple
 
+   .. method:: check_database()
+      :async:
+
+      Test whether the database can be read, see
+      :meth:`Connection.check_database`.
+
+      :rtype: bool
+
    .. method:: __aenter__()
                __aexit__(exc_type, exc_val, exc_tb)
       :async:

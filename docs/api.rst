@@ -921,7 +921,9 @@ Connection
       to check or adjust run-time behavior.
 
       :param str key: pragma name.
-      :param value: value to use (when setting pragma).
+      :param value: value to use (when setting pragma). Value is inserted into
+         the SQL as-is, except for encryption keys (``key``, ``rekey``, e.g.),
+         which are quoted by the driver.
       :param str database: database name to apply pragma to, optional.
       :param bool multi: when ``True``, return all results. Useful for pragmas
          that return multiple rows of data, e.g. ``table_list``.
@@ -956,6 +958,17 @@ Connection
          # List all tables in the database.
          for row in db.pragma('table_list', multi=True):
              print(row[1])  # Print just the table name.
+
+   .. method:: check_database()
+
+      Test whether the database can be read, by querying ``sqlite_master``.
+
+      :return: ``False`` if the file is not a database, is corrupt, or was
+         opened with the wrong encryption key (see :ref:`encryption`).
+         ``True`` otherwise, including for a new database.
+      :rtype: bool
+
+      Other errors, such as a locked database, are raised.
 
    .. method:: get_tables(database=None)
 

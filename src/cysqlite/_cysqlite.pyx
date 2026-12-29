@@ -118,6 +118,11 @@ cdef class Blob(object)
 
 SENTINEL = object()
 
+# Pragmas whose value is an encryption key or likely needs quoting.
+KEY_PRAGMAS = frozenset((
+    'key', 'rekey', 'hexkey', 'hexrekey', 'textkey', 'textrekey',
+    'cipher'))
+
 
 cdef raise_sqlite_error_sql(Connection conn, unicode msg, unicode sql):
     raise_sqlite_error(conn, f'{msg}[{sql}] ')
@@ -1268,13 +1273,20 @@ cdef class Connection(_callable_context_manager):
             # Attached databases are not restored by connect(), so a
             # database-qualified pragma cannot be replayed on reconnect.
             raise ValueError('permanent pragmas cannot be database-qualified')
+        is_key = key.lower() in KEY_PRAGMAS
         if database is not None:
             key = f'{_quote_ident(database)}.{key}'
         sql = f'PRAGMA {key}'
-        if value is not SENTINEL:
+        if value is SENTINEL:
+            if permanent:
+                raise ValueError('permanent pragmas require a value')
+        elif not is_key:
             sql += ' = %s' % (value if value is not None else 0)
-        elif permanent:
-            raise ValueError('permanent pragmas require a value')
+        elif isinstance(value, str):
+            # A key is arbitrary text. Unquoted, it is cut at the first "--".
+            sql += " = '%s'" % value.replace("'", "''")
+        else:
+            raise TypeError(f'{key} must be a string')
 
         curs = self.execute(sql)
         if permanent:
@@ -1283,6 +1295,13 @@ cdef class Connection(_callable_context_manager):
             # Return multiple rows, e.g. PRAGMA table_list.
             return curs
         return curs.scalar()
+
+    def check_database(self):
+        try:
+            self.execute_scalar('select count(*) from sqlite_master')
+        except DatabaseCorruptError:
+            return False
+        return True
 
     def get_tables(self, database=None):
         database = _quote_ident(database or 'main')

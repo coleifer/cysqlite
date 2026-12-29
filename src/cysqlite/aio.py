@@ -151,6 +151,9 @@ class AsyncConnection(object):
     async def checkpoint(self, **kwargs):
         return await self._submit(self.conn.checkpoint, **kwargs)
 
+    async def check_database(self):
+        return await self._submit_query(self.conn.check_database)
+
     def transaction(self, lock=None):
         return AsyncTransaction(self, lock)
 

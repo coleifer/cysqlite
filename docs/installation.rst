@@ -44,7 +44,7 @@ Two more distributions embed an encryption library in place of SQLite:
     pip install cysqlite-sqlite3mc  # SQLite3 Multiple Ciphers.
 
 All three distributions install the same ``cysqlite`` module, so install only
-one of them.
+one of them. See :ref:`encryption` for usage.
 
 .. code-block:: python
 
