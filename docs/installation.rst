@@ -79,7 +79,8 @@ Custom Builds
 
 When ``sqlite3.c`` and ``sqlite3.h`` are present in the root of the cysqlite
 checkout, they are compiled into the extension and the result is a fully
-self-contained module. Use ``fetch_sqlite`` to download an amalgamation:
+self-contained module. Use ``fetch_sqlite`` to build an amalgamation from the
+SQLite source. The script requires make and a C compiler:
 
 .. code-block:: shell
 

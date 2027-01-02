@@ -1381,6 +1381,19 @@ class TestReturningRowcount(BaseTestCase):
 class TestQueryTypes(BaseTestCase):
     filename = ':memory:'
 
+    @unittest.skipUnless(compile_option('enable_update_delete_limit'),
+                         'requires SQLITE_ENABLE_UPDATE_DELETE_LIMIT')
+    @unittest.skipIf(build == 'sqlite3mc',
+                     'sqlite3mc amalgamation cannot parse limit')
+    def test_update_delete_limit(self):
+        e = self.db.execute
+        e('create table g (v)')
+        e('insert into g (v) values (1), (2), (3)')
+        e('update g set v = v + 10 order by v desc limit 1')
+        e('delete from g order by v limit 1')
+        self.assertEqual(e('select v from g order by v').fetchall(),
+                         [(2,), (13,)])
+
     def test_ddl_queries(self):
         e = self.db.execute
         e('create table g (k, v)')
